@@ -1,3 +1,4 @@
+
 using UnityEngine;
 
 [RequireComponent(typeof(Rigidbody))]
@@ -10,7 +11,6 @@ public class BasicProjectile : MonoBehaviour
     private int damage;
     private bool hasHit;
 
-
     private void Awake()
     {
         rb = GetComponent<Rigidbody>();
@@ -19,7 +19,6 @@ public class BasicProjectile : MonoBehaviour
         rb.useGravity = false;
         bulletCollider.isTrigger = false;
     }
-
 
     public void Initialize(
         Vector3 direction,
@@ -40,38 +39,108 @@ public class BasicProjectile : MonoBehaviour
             {
                 Physics.IgnoreCollision(
                     bulletCollider,
-                    ownerCollider
+                    ownerCollider,
+                    true
                 );
             }
         }
 
         // Launch the bullet.
-#if UNITY_6000_0_OR_NEWER
-        rb.linearVelocity = direction.normalized * speed;
-#else
-        rb.velocity = direction.normalized * speed;
-#endif
+        SetVelocity(direction.normalized * speed);
 
         // Destroy the bullet after its lifetime expires.
         Destroy(gameObject, lifeTime);
     }
-
 
     private void OnCollisionEnter(Collision collision)
     {
         if (hasHit)
             return;
 
-        hasHit = true;
+        // =================================
+        // 1. Check Fuel Barrel
+        // =================================
 
-        Health targetHealth =
-            collision.collider.GetComponentInParent<Health>();
+        FuelBarrel fuelBarrel =
+            collision.collider.GetComponentInParent<FuelBarrel>();
 
-        if (targetHealth != null)
+        if (fuelBarrel != null)
         {
-            targetHealth.TakeDamage(damage);
+            hasHit = true;
+
+            fuelBarrel.TakeHit();
+
+            Debug.Log(
+                "Player projectile hit fuel barrel."
+            );
+
+            Destroy(gameObject);
+            return;
         }
 
+        // =================================
+        // 2. Check Player Health
+        // =================================
+
+        Health playerHealth =
+            collision.collider.GetComponentInParent<Health>();
+
+        if (playerHealth != null)
+        {
+            hasHit = true;
+
+            playerHealth.TakeDamage(damage);
+
+            Debug.Log(
+                "Player projectile hit Health target. Damage: " +
+                damage
+            );
+
+            Destroy(gameObject);
+            return;
+        }
+
+        // =================================
+        // 3. Check Enemy Health
+        // =================================
+
+        EnemyHealth enemyHealth =
+            collision.collider.GetComponentInParent<EnemyHealth>();
+
+        if (enemyHealth != null)
+        {
+            hasHit = true;
+
+            enemyHealth.TakeDamage(damage);
+
+            Debug.Log(
+                "Player projectile hit enemy: " +
+                enemyHealth.gameObject.name +
+                ". Damage: " +
+                damage +
+                ". Remaining HP: " +
+                enemyHealth.CurrentHealth
+            );
+
+            Destroy(gameObject);
+            return;
+        }
+
+        // =================================
+        // 4. Destroy projectile on other objects
+        // =================================
+
+        hasHit = true;
+
         Destroy(gameObject);
+    }
+
+    private void SetVelocity(Vector3 velocity)
+    {
+#if UNITY_6000_0_OR_NEWER
+        rb.linearVelocity = velocity;
+#else
+        rb.velocity = velocity;
+#endif
     }
 }

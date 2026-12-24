@@ -1,3 +1,4 @@
+
 using UnityEngine;
 
 [RequireComponent(typeof(Rigidbody))]
@@ -5,16 +6,23 @@ using UnityEngine;
 public class GravityMovement : MonoBehaviour
 {
     [Header("Movement Speed")]
-    [SerializeField] private float floatingSpeed = 3f;
-    [SerializeField] private float walkingSpeed = 7f;
+    [SerializeField] private float floatingSpeed = 15f;
+    [SerializeField] private float walkingSpeed = 9f;
 
     [Header("Movement Acceleration")]
-    [SerializeField] private float floatingAcceleration = 1.5f;
-    [SerializeField] private float walkingAcceleration = 55f;
+    [SerializeField] private float floatingAcceleration = 8f;
+    [SerializeField] private float walkingAcceleration = 30f;
 
     [Header("Movement Deceleration")]
-    [SerializeField] private float floatingDeceleration = 0.25f;
-    [SerializeField] private float walkingDeceleration = 75f;
+    [SerializeField] private float floatingDeceleration = 0.08f;
+    [SerializeField] private float walkingDeceleration = 10f;
+
+    [Header("Steering Control")]
+    [SerializeField, Range(0f, 1f)]
+    private float floatingSteeringControl = 0.12f;
+
+    [SerializeField, Min(1f)]
+    private float gravityResponsePower = 3f;
 
     [Header("Hover Settings")]
     [SerializeField] private float hoverHeight = 0.8f;
@@ -27,8 +35,40 @@ public class GravityMovement : MonoBehaviour
     [SerializeField] private float transitionSpeed = 1.5f;
 
     [Header("Wind Exit Settings")]
-    [SerializeField] private float windExitSpeed = 1.5f;
-    [SerializeField] private float windExitDeceleration = 25f;
+    [Tooltip("Residual wind speed ratio at zero energy.")]
+    [SerializeField, Range(0f, 1f)]
+    private float lowEnergyExitSpeedRatio = 0.55f;
+
+    [Tooltip("Residual wind speed ratio at full energy.")]
+    [SerializeField, Range(0f, 1f)]
+    private float highEnergyExitSpeedRatio = 0.08f;
+
+    [Tooltip("Wind deceleration at zero energy.")]
+    [SerializeField, Min(0.1f)]
+    private float lowEnergyWindDeceleration = 8f;
+
+    [Tooltip("Wind deceleration at full energy.")]
+    [SerializeField, Min(0.1f)]
+    private float highEnergyWindDeceleration = 35f;
+
+    [Header("Enemy Wind Recovery")]
+    [SerializeField, Min(0.01f)]
+    private float knockbackRecoveryDuration = 0.35f;
+
+    [SerializeField, Min(0.1f)]
+    private float knockbackRecoverySpeed = 4f;
+
+    [SerializeField, Min(0.1f)]
+    private float knockbackRecoveryAcceleration = 30f;
+
+    [Header("Wall Recovery")]
+    [Tooltip("Duration of movement recovery after hitting a wall.")]
+    [SerializeField, Min(0f)]
+    private float wallRecoveryDuration = 0.15f;
+
+    [Tooltip("Minimum wind alignment required to stop against a wall.")]
+    [SerializeField, Range(0f, 1f)]
+    private float wallCollisionThreshold = 0.3f;
 
     private Rigidbody rb;
     private GravityEnergy gravityEnergy;
@@ -37,7 +77,17 @@ public class GravityMovement : MonoBehaviour
     private Vector3 moveInput;
     private float currentGravity;
 
-    // Wind priority: higher values have higher priority.
+    // Enemy wind knockback state.
+    private bool isUnderEnemyWindKnockback;
+    private Vector3 enemyWindDirection;
+    private float enemyWindSpeed;
+    private float enemyWindTimeRemaining;
+
+    // Enemy wind recovery state.
+    private bool isRecoveringFromEnemyWind;
+    private float enemyWindRecoveryRemaining;
+
+    // Wind priority.
     private enum WindSource
     {
         None = 0,
@@ -52,6 +102,16 @@ public class GravityMovement : MonoBehaviour
     private float activeWindSpeed;
     private float windTimeRemaining;
 
+    // Wind exit state.
+    private bool isWindExiting;
+    private Vector3 windExitDirection;
+    private float windExitTargetSpeed;
+    private float currentWindExitDeceleration;
+
+    // Wall recovery state.
+    private Vector3 wallRecoveryNormal;
+    private float wallRecoveryRemaining;
+
     public bool IsInWind =>
         activeWindSource != WindSource.None;
 
@@ -62,10 +122,17 @@ public class GravityMovement : MonoBehaviour
     public bool IsInEdgeWind =>
         activeWindSource == WindSource.Edge;
 
+    public bool IsUnderEnemyWindKnockback =>
+        isUnderEnemyWindKnockback;
+
+    public bool IsRecoveringFromEnemyWind =>
+        isRecoveringFromEnemyWind;
+
     private void Awake()
     {
         rb = GetComponent<Rigidbody>();
         gravityEnergy = GetComponent<GravityEnergy>();
+
         playerCollider = GetComponent<Collider>();
 
         if (playerCollider == null)
@@ -79,11 +146,8 @@ public class GravityMovement : MonoBehaviour
 
     private void Update()
     {
-        float horizontal =
-            Input.GetAxisRaw("Horizontal");
-
-        float vertical =
-            Input.GetAxisRaw("Vertical");
+        float horizontal = Input.GetAxisRaw("Horizontal");
+        float vertical = Input.GetAxisRaw("Vertical");
 
         moveInput = new Vector3(
             horizontal,
@@ -105,6 +169,14 @@ public class GravityMovement : MonoBehaviour
         {
             ApplyWindMovement();
         }
+        else if (isUnderEnemyWindKnockback)
+        {
+            ApplyEnemyWindMovement();
+        }
+        else if (isRecoveringFromEnemyWind)
+        {
+            ApplyEnemyWindRecovery();
+        }
         else
         {
             ApplyHorizontalMovement();
@@ -113,21 +185,33 @@ public class GravityMovement : MonoBehaviour
         ApplyHover();
     }
 
+    // =========================
+    // Gravity State
+    // =========================
+
     private void UpdateGravityState()
     {
+        float targetGravity = Mathf.Clamp01(
+            gravityEnergy.NormalizedEnergy
+        );
+
         currentGravity = Mathf.MoveTowards(
             currentGravity,
-            gravityEnergy.NormalizedEnergy,
+            targetGravity,
             transitionSpeed * Time.fixedDeltaTime
         );
     }
 
+    // =========================
+    // Normal Horizontal Movement
+    // =========================
+
     private void ApplyHorizontalMovement()
     {
-        float gravityFactor =
-            currentGravity *
-            currentGravity *
-            currentGravity;
+        float gravityFactor = Mathf.Pow(
+            currentGravity,
+            gravityResponsePower
+        );
 
         float currentSpeed = Mathf.Lerp(
             floatingSpeed,
@@ -147,6 +231,12 @@ public class GravityMovement : MonoBehaviour
             gravityFactor
         );
 
+        float steeringControl = Mathf.Lerp(
+            floatingSteeringControl,
+            1f,
+            gravityFactor
+        );
+
         Vector3 velocity = GetVelocity();
 
         Vector3 horizontalVelocity = new Vector3(
@@ -155,25 +245,88 @@ public class GravityMovement : MonoBehaviour
             velocity.z
         );
 
-        Vector3 targetVelocity =
-            moveInput * currentSpeed;
+        Vector3 effectiveMoveInput = moveInput;
 
-        float changeRate =
-            moveInput.sqrMagnitude > 0.01f
-            ? acceleration
-            : deceleration;
+        if (wallRecoveryRemaining > 0f)
+        {
+            float intoWall = Vector3.Dot(
+                effectiveMoveInput,
+                -wallRecoveryNormal
+            );
 
-        Vector3 nextVelocity = Vector3.MoveTowards(
-            horizontalVelocity,
-            targetVelocity,
-            changeRate * Time.fixedDeltaTime
-        );
+            if (intoWall > 0f)
+            {
+                effectiveMoveInput +=
+                    wallRecoveryNormal * intoWall;
+            }
+
+            effectiveMoveInput = Vector3.ClampMagnitude(
+                effectiveMoveInput,
+                1f
+            );
+
+            wallRecoveryRemaining = Mathf.Max(
+                0f,
+                wallRecoveryRemaining - Time.fixedDeltaTime
+            );
+        }
+
+        Vector3 nextVelocity;
+
+        if (effectiveMoveInput.sqrMagnitude > 0.01f)
+        {
+            float directionControl = 1f;
+
+            if (horizontalVelocity.sqrMagnitude > 0.04f)
+            {
+                float alignment = Vector3.Dot(
+                    horizontalVelocity.normalized,
+                    effectiveMoveInput.normalized
+                );
+
+                float steeringFactor = Mathf.InverseLerp(
+                    -0.25f,
+                    0.85f,
+                    alignment
+                );
+
+                directionControl = Mathf.Lerp(
+                    steeringControl,
+                    1f,
+                    steeringFactor
+                );
+            }
+
+            float effectiveAcceleration =
+                acceleration * directionControl;
+
+            Vector3 targetVelocity =
+                effectiveMoveInput * currentSpeed;
+
+            nextVelocity = Vector3.MoveTowards(
+                horizontalVelocity,
+                targetVelocity,
+                effectiveAcceleration * Time.fixedDeltaTime
+            );
+        }
+        else
+        {
+            nextVelocity = Vector3.MoveTowards(
+                horizontalVelocity,
+                Vector3.zero,
+                deceleration * Time.fixedDeltaTime
+            );
+        }
 
         rb.AddForce(
             nextVelocity - horizontalVelocity,
             ForceMode.VelocityChange
         );
     }
+
+    // =========================
+    // Hover System
+    // =========================
 
     private void ApplyHover()
     {
@@ -234,7 +387,10 @@ public class GravityMovement : MonoBehaviour
         }
     }
 
-    // Player's active wind ability.
+    // =========================
+    // Wind Activation
+    // =========================
+
     public bool TryStartWind(
         Vector3 direction,
         float speed,
@@ -248,7 +404,6 @@ public class GravityMovement : MonoBehaviour
         );
     }
 
-    // Normal scene wind or edge wind.
     public bool TryStartSceneWind(
         Vector3 direction,
         float speed,
@@ -267,7 +422,6 @@ public class GravityMovement : MonoBehaviour
         );
     }
 
-    // Check the priority before activating a wind.
     private bool TryStartWindWithPriority(
         Vector3 direction,
         float speed,
@@ -277,7 +431,6 @@ public class GravityMovement : MonoBehaviour
         if (!isActiveAndEnabled)
             return false;
 
-        // Lower or equal priority winds cannot interrupt.
         if ((int)incomingSource <= (int)activeWindSource)
             return false;
 
@@ -298,7 +451,14 @@ public class GravityMovement : MonoBehaviour
             );
         }
 
-        // Replace the current wind immediately.
+        // Only player active wind can cancel enemy knockback.
+        if (incomingSource == WindSource.PlayerAbility)
+        {
+            ClearEnemyWindKnockback();
+        }
+
+        isWindExiting = false;
+
         windDirection = direction.normalized;
         activeWindSpeed = speed;
         windTimeRemaining = duration;
@@ -307,8 +467,171 @@ public class GravityMovement : MonoBehaviour
         return true;
     }
 
+    // =========================
+    // Enemy Wind Knockback
+    // =========================
+
+    public bool ApplyEnemyWindKnockback(
+        Vector3 direction,
+        float speed,
+        float duration)
+    {
+        if (!isActiveAndEnabled || IsInWind)
+            return false;
+
+        direction.y = 0f;
+
+        if (direction.sqrMagnitude < 0.0001f)
+            return false;
+
+        if (speed <= 0f || duration <= 0f)
+            return false;
+
+        isRecoveringFromEnemyWind = false;
+        enemyWindRecoveryRemaining = 0f;
+
+        enemyWindDirection = direction.normalized;
+        enemyWindSpeed = speed;
+        enemyWindTimeRemaining = duration;
+
+        isUnderEnemyWindKnockback = true;
+
+        Debug.Log(
+            "Enemy wind knockback started. Speed: " +
+            enemyWindSpeed.ToString("0.00") +
+            ", Duration: " +
+            enemyWindTimeRemaining.ToString("0.00")
+        );
+
+        return true;
+    }
+
+    private void ApplyEnemyWindMovement()
+    {
+        if (enemyWindTimeRemaining <= 0f)
+        {
+            FinishEnemyWindKnockback();
+            return;
+        }
+
+        Vector3 velocity = GetVelocity();
+
+        velocity.x =
+            enemyWindDirection.x * enemyWindSpeed;
+
+        velocity.z =
+            enemyWindDirection.z * enemyWindSpeed;
+
+        SetVelocity(velocity);
+
+        enemyWindTimeRemaining -= Time.fixedDeltaTime;
+
+        if (enemyWindTimeRemaining <= 0f)
+        {
+            FinishEnemyWindKnockback();
+        }
+    }
+
+    private void FinishEnemyWindKnockback()
+    {
+        if (!isUnderEnemyWindKnockback)
+            return;
+
+        isUnderEnemyWindKnockback = false;
+
+        enemyWindDirection = Vector3.zero;
+        enemyWindSpeed = 0f;
+        enemyWindTimeRemaining = 0f;
+
+        isRecoveringFromEnemyWind = true;
+
+        enemyWindRecoveryRemaining =
+            knockbackRecoveryDuration;
+
+        Debug.Log("Enemy wind recovery started.");
+    }
+
+    // =========================
+    // Enemy Wind Recovery
+    // =========================
+
+    private void ApplyEnemyWindRecovery()
+    {
+        if (enemyWindRecoveryRemaining <= 0f)
+        {
+            FinishEnemyWindRecovery();
+            return;
+        }
+
+        float currentSpeed = Mathf.Lerp(
+            floatingSpeed,
+            walkingSpeed,
+            currentGravity
+        );
+
+        Vector3 velocity = GetVelocity();
+
+        Vector3 horizontalVelocity = new Vector3(
+            velocity.x,
+            0f,
+            velocity.z
+        );
+
+        Vector3 targetVelocity = moveInput *
+            Mathf.Min(currentSpeed, knockbackRecoverySpeed);
+
+        Vector3 nextVelocity = Vector3.MoveTowards(
+            horizontalVelocity,
+            targetVelocity,
+            knockbackRecoveryAcceleration *
+            Time.fixedDeltaTime
+        );
+
+        rb.AddForce(
+            nextVelocity - horizontalVelocity,
+            ForceMode.VelocityChange
+        );
+
+        enemyWindRecoveryRemaining -= Time.fixedDeltaTime;
+
+        if (enemyWindRecoveryRemaining <= 0f)
+        {
+            FinishEnemyWindRecovery();
+        }
+    }
+
+    private void FinishEnemyWindRecovery()
+    {
+        isRecoveringFromEnemyWind = false;
+        enemyWindRecoveryRemaining = 0f;
+
+        Debug.Log("Player movement control restored.");
+    }
+
+    public void ClearEnemyWindKnockback()
+    {
+        isUnderEnemyWindKnockback = false;
+
+        enemyWindDirection = Vector3.zero;
+        enemyWindSpeed = 0f;
+        enemyWindTimeRemaining = 0f;
+
+        isRecoveringFromEnemyWind = false;
+        enemyWindRecoveryRemaining = 0f;
+    }
+
+    // =========================
+    // Normal Wind Movement
+    // =========================
+
     private void ApplyWindMovement()
     {
+        if (isWindExiting)
+        {
+            ApplyWindExitMovement();
+            return;
+        }
+
         if (windTimeRemaining <= 0f)
         {
             FinishWindMovement();
@@ -332,10 +655,71 @@ public class GravityMovement : MonoBehaviour
         );
 
         windTimeRemaining -= Time.fixedDeltaTime;
+
+        if (windTimeRemaining <= 0f)
+        {
+            FinishWindMovement();
+        }
     }
 
-    // Gradually reduce wind velocity instead of stopping immediately.
+    // =========================
+    // Wind Exit Initialization
+    // =========================
+
     private void FinishWindMovement()
+    {
+        if (isWindExiting)
+            return;
+
+        Vector3 velocity = GetVelocity();
+
+        Vector3 horizontalVelocity = new Vector3(
+            velocity.x,
+            0f,
+            velocity.z
+        );
+
+        // Calculate energy-dependent residual speed ratio.
+        float exitSpeedRatio = Mathf.Lerp(
+            lowEnergyExitSpeedRatio,
+            highEnergyExitSpeedRatio,
+            currentGravity
+        );
+
+        // Use the actual speed of the active wind.
+        windExitTargetSpeed = activeWindSpeed * exitSpeedRatio;
+
+        // Never exceed the current actual horizontal speed.
+        windExitTargetSpeed = Mathf.Min(
+            horizontalVelocity.magnitude,
+            windExitTargetSpeed
+        );
+
+        // Calculate energy-dependent deceleration.
+        currentWindExitDeceleration = Mathf.Lerp(
+            lowEnergyWindDeceleration,
+            highEnergyWindDeceleration,
+            currentGravity
+        );
+
+        currentWindExitDeceleration = Mathf.Max(
+            0.01f,
+            currentWindExitDeceleration
+        );
+
+        windExitDirection =
+            horizontalVelocity.sqrMagnitude > 0.0001f
+            ? horizontalVelocity.normalized
+            : windDirection;
+
+        isWindExiting = true;
+    }
+
+    // =========================
+    // Smooth Wind Exit
+    // =========================
+
+    private void ApplyWindExitMovement()
     {
         Vector3 velocity = GetVelocity();
 
@@ -345,26 +729,13 @@ public class GravityMovement : MonoBehaviour
             velocity.z
         );
 
-        float targetExitSpeed = Mathf.Lerp(
-            windExitSpeed,
-            0f,
-            currentGravity
-        );
-
-        targetExitSpeed = Mathf.Min(
-            horizontalVelocity.magnitude,
-            targetExitSpeed
-        );
-
         Vector3 targetVelocity =
-            horizontalVelocity.normalized *
-            targetExitSpeed;
+            windExitDirection * windExitTargetSpeed;
 
         Vector3 nextVelocity = Vector3.MoveTowards(
             horizontalVelocity,
             targetVelocity,
-            Mathf.Max(0.01f, windExitDeceleration) *
-            Time.fixedDeltaTime
+            currentWindExitDeceleration * Time.fixedDeltaTime
         );
 
         rb.AddForce(
@@ -374,11 +745,106 @@ public class GravityMovement : MonoBehaviour
 
         if (Vector3.Distance(
             nextVelocity,
-            targetVelocity) < 0.01f)
+            targetVelocity) <= 0.02f)
         {
+            SetVelocity(new Vector3(
+                targetVelocity.x,
+                velocity.y,
+                targetVelocity.z
+            ));
+
+            isWindExiting = false;
             activeWindSource = WindSource.None;
+            windTimeRemaining = 0f;
         }
     }
+
+    // =========================
+    // Wall Collision Handling
+    // =========================
+
+    private void OnCollisionStay(Collision collision)
+    {
+        if (!IsInWind)
+            return;
+
+        Vector3 activePushDirection = isWindExiting
+            ? windExitDirection
+            : windDirection;
+
+        foreach (ContactPoint contact in collision.contacts)
+        {
+            Vector3 wallNormal = contact.normal;
+            wallNormal.y = 0f;
+
+            if (wallNormal.sqrMagnitude < 0.0001f)
+                continue;
+
+            wallNormal.Normalize();
+
+            Vector3 playerFromContact =
+                transform.position - contact.point;
+
+            playerFromContact.y = 0f;
+
+            if (Vector3.Dot(
+                wallNormal,
+                playerFromContact) < 0f)
+            {
+                wallNormal = -wallNormal;
+            }
+
+            float pushingIntoWall = Vector3.Dot(
+                activePushDirection,
+                -wallNormal
+            );
+
+            if (pushingIntoWall < wallCollisionThreshold)
+                continue;
+
+            StopWindAtWall(wallNormal);
+            return;
+        }
+    }
+
+    private void StopWindAtWall(Vector3 wallNormal)
+    {
+        Vector3 velocity = GetVelocity();
+
+        Vector3 horizontalVelocity = new Vector3(
+            velocity.x,
+            0f,
+            velocity.z
+        );
+
+        float intoWall = Vector3.Dot(
+            horizontalVelocity,
+            -wallNormal
+        );
+
+        if (intoWall > 0f)
+        {
+            horizontalVelocity += wallNormal * intoWall;
+        }
+
+        velocity.x = horizontalVelocity.x;
+        velocity.z = horizontalVelocity.z;
+
+        SetVelocity(velocity);
+
+        activeWindSource = WindSource.None;
+        windTimeRemaining = 0f;
+        isWindExiting = false;
+
+        wallRecoveryNormal = wallNormal;
+        wallRecoveryRemaining = wallRecoveryDuration;
+
+        Debug.Log("Wind stopped by a solid obstacle.");
+    }
+
+    // =========================
+    // Rigidbody Helpers
+    // =========================
 
     private Vector3 GetVelocity()
     {
@@ -386,6 +852,15 @@ public class GravityMovement : MonoBehaviour
         return rb.linearVelocity;
 #else
         return rb.velocity;
+#endif
+    }
+
+    private void SetVelocity(Vector3 velocity)
+    {
+#if UNITY_6000_0_OR_NEWER
+        rb.linearVelocity = velocity;
+#else
+        rb.velocity = velocity;
 #endif
     }
 }

@@ -1,4 +1,3 @@
-
 using UnityEngine;
 
 public class EnemyStats : MonoBehaviour
@@ -26,10 +25,19 @@ public class EnemyStats : MonoBehaviour
     private float crystalReward = 18f;
 
     public int MaxHealth => maxHealth;
-    public float MoveSpeed => moveSpeed;
+
+    // Strong gravity takes priority over electric slowing.
+    public float MoveSpeed =>
+        GravityFieldLock.IsMovementLocked(gameObject)
+            ? 0f
+            : moveSpeed *
+                ElectricSlowStatus.GetMultiplier(gameObject);
+
     public int AttackDamage => attackDamage;
+
     public float AttackRange => attackRange;
+
     public float AttackCooldown => attackCooldown;
+
     public float CrystalReward => crystalReward;
 }
-

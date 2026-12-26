@@ -1,4 +1,3 @@
-
 using UnityEngine;
 using System.Collections;
 
@@ -6,44 +5,66 @@ using System.Collections;
 [RequireComponent(typeof(EnemyStats))]
 [RequireComponent(typeof(EnemyHealth))]
 [RequireComponent(typeof(SelfDestructAttack))]
+[RequireComponent(typeof(EnemyPathfinding))]
 public class SelfDestructEnemyAI : MonoBehaviour
 {
     [Header("Target Settings")]
+
     [SerializeField]
     private Transform target;
 
     [SerializeField, Min(0.1f)]
     private float targetSearchInterval = 1f;
 
+
     [Header("Self Destruct Settings")]
+
     [SerializeField, Min(0.1f)]
     private float explosionTriggerDistance = 1.5f;
 
     [SerializeField, Min(0f)]
     private float explosionDelay = 0.5f;
 
+
     private Rigidbody rb;
     private EnemyStats stats;
     private EnemyHealth enemyHealth;
     private SelfDestructAttack selfDestructAttack;
+    private EnemyPathfinding navigation;
 
     private float nextSearchTime;
+
     private bool isDetonating;
+
 
     private void Awake()
     {
         rb = GetComponent<Rigidbody>();
+
         stats = GetComponent<EnemyStats>();
+
         enemyHealth = GetComponent<EnemyHealth>();
-        selfDestructAttack = GetComponent<SelfDestructAttack>();
+
+        selfDestructAttack =
+            GetComponent<SelfDestructAttack>();
+
+        navigation = GetComponent<EnemyPathfinding>();
+
+        if (navigation == null)
+        {
+            navigation =
+                gameObject.AddComponent<EnemyPathfinding>();
+        }
 
         rb.freezeRotation = true;
     }
+
 
     private void Start()
     {
         FindTarget();
     }
+
 
     private void FixedUpdate()
     {
@@ -52,6 +73,8 @@ public class SelfDestructEnemyAI : MonoBehaviour
 
         if (target == null)
         {
+            navigation.StopNavigation();
+
             if (Time.time >= nextSearchTime)
             {
                 FindTarget();
@@ -60,19 +83,33 @@ public class SelfDestructEnemyAI : MonoBehaviour
             return;
         }
 
-        Vector3 offset = target.position - transform.position;
+        Vector3 offset =
+            target.position - transform.position;
+
         offset.y = 0f;
 
         float distance = offset.magnitude;
 
-        if (distance <= explosionTriggerDistance)
+
+        // Only start the countdown if the player is reachable
+        // by a clear attack line.
+
+        if (distance <= explosionTriggerDistance &&
+            navigation.HasClearAttackPath(target))
         {
-            StartCoroutine(ExplosionCountdown());
+            StartCoroutine(
+                ExplosionCountdown()
+            );
+
             return;
         }
 
-        MoveTowardsTarget();
+        navigation.MoveTowardsTarget(
+            target,
+            stats.MoveSpeed
+        );
     }
+
 
     private void FindTarget()
     {
@@ -85,29 +122,10 @@ public class SelfDestructEnemyAI : MonoBehaviour
         }
 
         nextSearchTime =
-            Time.time + Mathf.Max(0.1f, targetSearchInterval);
+            Time.time +
+            Mathf.Max(0.1f, targetSearchInterval);
     }
 
-    private void MoveTowardsTarget()
-    {
-        Vector3 direction =
-            target.position - rb.position;
-
-        direction.y = 0f;
-
-        if (direction.sqrMagnitude < 0.001f)
-            return;
-
-        direction.Normalize();
-
-        Vector3 nextPosition =
-            rb.position +
-            direction *
-            stats.MoveSpeed *
-            Time.fixedDeltaTime;
-
-        rb.MovePosition(nextPosition);
-    }
 
     private IEnumerator ExplosionCountdown()
     {
@@ -116,21 +134,34 @@ public class SelfDestructEnemyAI : MonoBehaviour
 
         isDetonating = true;
 
+        navigation.StopNavigation();
+
+
         // Stop enemy movement.
+
         Vector3 velocity = GetVelocity();
+
         velocity.x = 0f;
         velocity.z = 0f;
+
         SetVelocity(velocity);
 
+
         // Wait before detonating.
-        yield return new WaitForSeconds(explosionDelay);
+
+        yield return new WaitForSeconds(
+            explosionDelay
+        );
 
         if (enemyHealth.IsDead)
             yield break;
 
+
         // Detonate and check the player's actual position.
+
         selfDestructAttack.Detonate(target);
     }
+
 
     private Vector3 GetVelocity()
     {
@@ -141,6 +172,7 @@ public class SelfDestructEnemyAI : MonoBehaviour
 #endif
     }
 
+
     private void SetVelocity(Vector3 velocity)
     {
 #if UNITY_6000_0_OR_NEWER
@@ -150,4 +182,3 @@ public class SelfDestructEnemyAI : MonoBehaviour
 #endif
     }
 }
-

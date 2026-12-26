@@ -18,6 +18,7 @@ GameObject:
   - component: {fileID: 6331954332327638177}
   - component: {fileID: 8173044283367070039}
   - component: {fileID: 3504499833509429710}
+  - component: {fileID: 7291612910874141186}
   m_Layer: 10
   m_Name: Enemy_WindCaster
   m_TagString: Untagged
@@ -144,8 +145,8 @@ Rigidbody:
   m_UseGravity: 1
   m_IsKinematic: 0
   m_Interpolate: 1
-  m_Constraints: 0
-  m_CollisionDetection: 1
+  m_Constraints: 112
+  m_CollisionDetection: 2
 --- !u!114 &6974532218894238434
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -223,6 +224,36 @@ MonoBehaviour:
   targetSearchInterval: 1
   meleeAttackRange: 1.5
   meleeAttackCooldown: 1.5
+--- !u!114 &7291612910874141186
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5234467089192168865}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: aad72090a964cf642a87a35fe5ddac97, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::EnemyPathfinding
+  agentTypeIndex: 0
+  repathInterval: 0.15
+  selfSampleDistance: 1.5
+  targetSampleDistance: 2
+  cornerReachDistance: 0.06
+  cornerLookAhead: 0.6
+  progressCheckInterval: 0.45
+  minimumProgress: 0.08
+  externalDisplacementThreshold: 0.5
+  movementBlockingLayers:
+    serializedVersion: 2
+    m_Bits: 512
+  wallClearance: 0.025
+  blockAttacksThroughWalls: 1
+  attackBlockingLayers:
+    serializedVersion: 2
+    m_Bits: 512
+  showDebugPath: 1
 --- !u!1 &8765103787055489590
 GameObject:
   m_ObjectHideFlags: 0
